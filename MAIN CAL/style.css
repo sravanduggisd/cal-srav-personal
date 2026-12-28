@@ -1023,6 +1023,10 @@ body.day-mode {
 .slip-reference-table tr.row-old-balance { background-color: var(--ref-old-bal-bg); }
 .slip-reference-table tr.row-old-balance .cell-amt { color: var(--ref-dark-green); }
 
+.slip-reference-table tr.row-old-balance-negative { background-color: #fee2e2; }
+.slip-reference-table tr.row-old-balance-negative .cell-desc { color: #b91c1c; }
+.slip-reference-table tr.row-old-balance-negative .cell-amt { color: #dc2626; }
+
 .slip-reference-table tr.row-debit { background-color: var(--ref-debit-bg); }
 .slip-reference-table tr.row-debit .cell-amt { color: var(--color-red); }
 
@@ -1431,4 +1435,124 @@ body.day-mode {
   margin-top: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--border-light);
+}
+
+/* =========================================================
+   NATIVE MOBILE APP / PWA POLISH
+   ========================================================= */
+html, body {
+  overscroll-behavior-y: contain;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.app-container {
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.side-drawer {
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.btn-drawer-install {
+  width: 100%;
+  background: var(--primary-blue, #0b4d99);
+  color: #ffffff;
+  border: none;
+  border-radius: 10px;
+  padding: 11px 14px;
+  font-size: 0.85rem;
+  font-weight: 800;
+  cursor: pointer;
+  margin-bottom: 8px;
+  box-shadow: 0 3px 10px rgba(11, 77, 153, 0.22);
+}
+
+.btn-drawer-install.hidden {
+  display: none;
+}
+
+.drawer-backup-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.btn-drawer-backup {
+  flex: 1;
+  background: #f1f5f9;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 9px 10px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-drawer-backup:active {
+  background: #e2e8f0;
+}
+
+/* In-app Toast Notification */
+.app-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(20px + env(safe-area-inset-bottom));
+  transform: translate(-50%, 16px);
+  background: #0f172a;
+  color: #ffffff;
+  padding: 11px 18px;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.28);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  z-index: 9999;
+  max-width: calc(100vw - 32px);
+  text-align: center;
+}
+
+.app-toast.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.app-toast.toast-error {
+  background: #dc2626;
+}
+
+/* In-app Confirmation Modal */
+.app-confirm-dialog {
+  max-width: 420px;
+}
+
+.app-confirm-message {
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: #334155;
+  white-space: pre-line;
+  margin: 4px 0 18px;
+}
+
+.app-confirm-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+}
+
+.app-confirm-actions .btn-outline-subtle,
+.app-confirm-actions .btn-primary-bold {
+  flex: 1;
+  justify-content: center;
+  text-align: center;
+}
+
+.btn-confirm-danger {
+  background: #dc2626 !important;
+  border-color: #dc2626 !important;
+  color: #ffffff !important;
 }

@@ -9,16 +9,137 @@
 
 const STORAGE_KEY = "CAL_LEDGER_DRAWER_DATA_V8";
 
-// Unregister old service workers and purge browser cache
+// Register Service Worker for true PWA installability & offline support
+let deferredInstallPrompt = null;
+
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.getRegistrations().then(registrations => {
-    for (let registration of registrations) registration.unregister();
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
   });
 }
-if ("caches" in window) {
-  caches.keys().then(names => {
-    for (let name of names) caches.delete(name);
+
+window.addEventListener("beforeinstallprompt", e => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  const installBtn = document.getElementById("drawerInstallAppBtn");
+  if (installBtn) installBtn.classList.remove("hidden");
+});
+
+window.addEventListener("appinstalled", () => {
+  deferredInstallPrompt = null;
+  const installBtn = document.getElementById("drawerInstallAppBtn");
+  if (installBtn) installBtn.classList.add("hidden");
+  showToast("Cal Ledger installed as an app!");
+});
+
+// In-app Toast Notification (replaces jarring browser alert popups)
+let toastTimer = null;
+function showToast(message, isError = false) {
+  const el = document.getElementById("appToast");
+  if (!el) return;
+  el.textContent = message;
+  el.classList.toggle("toast-error", isError);
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.classList.remove("show");
+  }, 2800);
+}
+
+// In-app Confirmation Modal (replaces browser confirm popups)
+function showConfirm(message, { title = "Confirm Action", okText = "Confirm", danger = false } = {}) {
+  return new Promise(resolve => {
+    const modal = document.getElementById("appConfirmModal");
+    const titleEl = document.getElementById("appConfirmTitle");
+    const msgEl = document.getElementById("appConfirmMessage");
+    const okBtn = document.getElementById("appConfirmOkBtn");
+    const cancelBtn = document.getElementById("appConfirmCancelBtn");
+    const closeBtn = document.getElementById("appConfirmCloseBtn");
+
+    if (!modal || !okBtn || !cancelBtn) {
+      resolve(window.confirm(message));
+      return;
+    }
+
+    titleEl.textContent = title;
+    msgEl.textContent = message;
+    okBtn.textContent = okText;
+    okBtn.classList.toggle("btn-confirm-danger", danger);
+    modal.classList.add("active");
+
+    const cleanup = result => {
+      modal.classList.remove("active");
+      okBtn.removeEventListener("click", onOk);
+      cancelBtn.removeEventListener("click", onCancel);
+      closeBtn.removeEventListener("click", onCancel);
+      modal.removeEventListener("click", onBackdrop);
+      resolve(result);
+    };
+
+    const onOk = () => cleanup(true);
+    const onCancel = () => cleanup(false);
+    const onBackdrop = e => {
+      if (e.target === modal) cleanup(false);
+    };
+
+    okBtn.addEventListener("click", onOk);
+    cancelBtn.addEventListener("click", onCancel);
+    closeBtn.addEventListener("click", onCancel);
+    modal.addEventListener("click", onBackdrop);
   });
+}
+
+// Backup & Restore (JSON) — essential for Netlify / phone-only storage
+function exportBackup() {
+  const payload = {
+    app: "Cal Ledger",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    data: AppState
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  const dateStr = new Date().toISOString().slice(0, 10);
+  a.href = url;
+  a.download = `cal-ledger-backup-${dateStr}.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  showToast("Backup downloaded!");
+}
+
+function importBackupFile(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = async e => {
+    try {
+      const parsed = JSON.parse(e.target.result);
+      const nextState = parsed && parsed.data && Array.isArray(parsed.data.customers)
+        ? parsed.data
+        : (parsed && Array.isArray(parsed.customers) ? parsed : null);
+      if (!nextState) {
+        showToast("Invalid backup file.", true);
+        return;
+      }
+      const ok = await showConfirm(
+        `Restore ${nextState.customers.length} customer account(s) from this backup?\nThis will replace current data.`,
+        { title: "Restore Backup", okText: "Restore" }
+      );
+      if (!ok) return;
+      AppState = nextState;
+      ensureActiveCustomer();
+      saveState();
+      renderDrawerCustomersList();
+      renderCalculationScreen();
+      closeSideDrawer();
+      showToast("Backup restored successfully!");
+    } catch {
+      showToast("Could not read backup file.", true);
+    }
+  };
+  reader.readAsText(file);
 }
 
 let AppState = {
@@ -234,7 +355,7 @@ function renderDrawerCustomersList() {
           <div class="dcc-bal ${statusClass}">${isPositive ? "₹" : "-₹"}${formatCurrency(calc.remaining)}</div>
         </div>
         <div class="dcc-sub">
-          Old: ₹${formatCurrency(calc.oldBal)} (${c.oldBalanceDate || "Set"}) • ${(c.entries || []).length} entries${c.notes ? ' • 📝 Note' : ''}
+          Old: ${calc.oldBal < 0 ? "-₹" : "₹"}${formatCurrency(calc.oldBal)} (${c.oldBalanceDate || "Set"}) • ${(c.entries || []).length} entries${c.notes ? ' • 📝 Note' : ''}
         </div>
         <div class="dcc-actions" onclick="event.stopPropagation()">
           <button class="btn-dcc-select" onclick="selectCustomerFromDrawer('${c.id}')">Select</button>
@@ -253,14 +374,19 @@ window.selectCustomerFromDrawer = function(custId) {
   renderCalculationScreen();
 };
 
-window.deleteCustomerFromDrawer = function(custId, custName) {
-  if (confirm(`Permanently delete "${custName}" and all their records?`)) {
+window.deleteCustomerFromDrawer = async function(custId, custName) {
+  const ok = await showConfirm(`Permanently delete "${custName}" and all their records?`, {
+    title: "Delete Customer",
+    okText: "Delete",
+    danger: true
+  });
+  if (ok) {
     AppState.customers = AppState.customers.filter(c => c.id !== custId);
     ensureActiveCustomer();
     saveState();
     renderDrawerCustomersList();
     renderCalculationScreen();
-    alert(`"${custName}" deleted.`);
+    showToast(`"${custName}" deleted.`);
   }
 };
 
@@ -320,7 +446,8 @@ function renderCalculationScreen() {
   }
 
   // 3 Breakdown Pills
-  document.getElementById("activeOldBalanceVal").textContent = `₹${formatCurrency(calc.oldBal)}`;
+  const oldBalSign = calc.oldBal < 0 ? "-₹" : "₹";
+  document.getElementById("activeOldBalanceVal").textContent = `${oldBalSign}${formatCurrency(calc.oldBal)}`;
   document.getElementById("activeDebitedVal").textContent = `-₹${formatCurrency(calc.totalDebits)}`;
   document.getElementById("activeCreditedVal").textContent = `+₹${formatCurrency(calc.totalCredits)}`;
   document.getElementById("activeOldBalDateLabel").textContent = `Old Bal Date: ${cust.oldBalanceDate || "Not Set"}`;
@@ -403,19 +530,25 @@ window.toggleSortOrder = function(e) {
   renderCalculationScreen();
 };
 
-window.removeActiveEntryPlain = function(entryId) {
+window.removeActiveEntryPlain = async function(entryId) {
   const cust = getActiveCustomer();
   if (!cust) return;
 
-  if (confirm("Remove this entry?")) {
+  const ok = await showConfirm("Remove this entry?", {
+    title: "Remove Entry",
+    okText: "Remove",
+    danger: true
+  });
+  if (ok) {
     cust.entries = (cust.entries || []).filter(e => e.id !== entryId);
     saveState();
     renderCalculationScreen();
+    showToast("Entry removed.");
   }
 };
 
 // Carry Forward (Archives past entries into private Old Balance History)
-function carryForwardActiveCustomer() {
+async function carryForwardActiveCustomer() {
   const cust = getActiveCustomer();
   if (!cust) return;
 
@@ -423,13 +556,15 @@ function carryForwardActiveCustomer() {
   const entriesCount = (cust.entries || []).length;
 
   if (entriesCount === 0) {
-    alert("No daily entries to carry forward. Old balance is already current.");
+    showToast("No daily entries to carry forward.");
     return;
   }
 
-  const msg = `Carry forward calculation for ${cust.name}?\n\n• New Starting Old Balance: ₹${formatCurrency(calc.remaining)}\n• Date: ${getTodayText()}\n\nAll ${entriesCount} daily entries will be archived into your private "Old Bal Entries" history and cleared for the new cycle.\n(Note: The customer statement slip will only show the clean new Old Balance).`;
+  const remSign = calc.remaining < 0 ? "-₹" : "₹";
+  const msg = `Carry forward calculation for ${cust.name}?\n\n• New Starting Old Balance: ${remSign}${formatCurrency(calc.remaining)}\n• Date: ${getTodayText()}\n\nAll ${entriesCount} daily entries will be archived into your private "Old Bal Entries" history and cleared for the new cycle.`;
 
-  if (confirm(msg)) {
+  const ok = await showConfirm(msg, { title: "Carry As Old", okText: "Carry Forward" });
+  if (ok) {
     if (!cust.history) cust.history = [];
     cust.history.unshift({
       id: "cycle_" + Date.now(),
@@ -446,7 +581,8 @@ function carryForwardActiveCustomer() {
     cust.entries = [];
     saveState();
     renderCalculationScreen();
-    alert(`Success! ${cust.name}'s new Old Balance is ₹${formatCurrency(cust.oldBalance)}.\n\nAll previous entries have been safely saved to "📜 Old Bal Entries" for the shop manager.`);
+    const newOldSign = cust.oldBalance < 0 ? "-₹" : "₹";
+    showToast(`Carried! New Old Balance: ${newOldSign}${formatCurrency(cust.oldBalance)}`);
   }
 }
 
@@ -494,8 +630,8 @@ function renderOldHistoryContent() {
             <span class="acc-date">Carried: <strong>${escapeHtml(cycle.carriedDate)}</strong></span>
           </div>
           <div class="acc-bal-summary">
-            <span class="acc-old-tag">Old: ₹${formatCurrency(cycle.oldBalanceBefore)}</span>
-            <span class="acc-new-tag">Carried: ₹${formatCurrency(cycle.finalRemaining)}</span>
+            <span class="acc-old-tag">Old: ${cycle.oldBalanceBefore < 0 ? "-₹" : "₹"}${formatCurrency(cycle.oldBalanceBefore)}</span>
+            <span class="acc-new-tag">Carried: ${cycle.finalRemaining < 0 ? "-₹" : "₹"}${formatCurrency(cycle.finalRemaining)}</span>
           </div>
         </div>
 
@@ -528,33 +664,44 @@ function renderOldHistoryContent() {
   }).join("");
 }
 
-window.deleteHistoryCycle = function(cycleId) {
+window.deleteHistoryCycle = async function(cycleId) {
   const cust = getActiveCustomer();
   if (!cust) return;
 
-  if (confirm("Permanently delete this archived past cycle record?")) {
+  const ok = await showConfirm("Permanently delete this archived past cycle record?", {
+    title: "Delete Cycle",
+    okText: "Delete",
+    danger: true
+  });
+  if (ok) {
     cust.history = (cust.history || []).filter(c => c.id !== cycleId);
     saveState();
     renderOldHistoryContent();
     renderCalculationScreen();
+    showToast("Archived cycle deleted.");
   }
 };
 
-window.clearAllOldHistory = function() {
+window.clearAllOldHistory = async function() {
   const cust = getActiveCustomer();
   if (!cust) return;
 
   if (!cust.history || cust.history.length === 0) {
-    alert("No past history records to delete.");
+    showToast("No past history records to delete.");
     return;
   }
 
-  if (confirm(`Permanently delete all archived past records for ${cust.name}?`)) {
+  const ok = await showConfirm(`Permanently delete all archived past records for ${cust.name}?`, {
+    title: "Clear Past History",
+    okText: "Delete All",
+    danger: true
+  });
+  if (ok) {
     cust.history = [];
     saveState();
     renderOldHistoryContent();
     renderCalculationScreen();
-    alert("All past archived records deleted.");
+    showToast("All past archived records deleted.");
   }
 };
 
@@ -578,14 +725,17 @@ function showStatementSlipScreen() {
     return `<td class="cell-amt ${isLong ? "amt-long" : ""}">${formatted}</td>`;
   };
 
-  // Row 1: Old Balance (Soft Blue #eaf2ff) - 100% Plain
+  // Row 1: Old Balance (Soft Blue #eaf2ff if positive, Soft Red #fee2e2 if negative) - 100% Plain
   // Requirement: If Old Balance is 0, do not present Old Balance row. Only show if at least ₹1.
   if (Math.abs(calc.oldBal) >= 1) {
+    const isOldNeg = calc.oldBal < 0;
+    const oldRowClass = isOldNeg ? "row-old-balance-negative" : "row-old-balance";
+    const oldSign = isOldNeg ? "-₹" : "₹";
     rows.push(`
-      <tr class="row-old-balance">
+      <tr class="${oldRowClass}">
         <td class="cell-date">${escapeHtml(cust.oldBalanceDate || "Old")}</td>
         <td class="cell-desc">Old Balance</td>
-        ${formatAmtCell("₹", calc.oldBal)}
+        ${formatAmtCell(oldSign, calc.oldBal)}
       </tr>
     `);
   }
@@ -732,9 +882,10 @@ function generatePhotoSlipImage(callback) {
 
   let currentY = headerHeight;
 
-  // 2. Old Balance (Soft Blue #eaf2ff) - ONLY render if at least ₹1
+  // 2. Old Balance (Soft Blue #eaf2ff if positive, Soft Red #fee2e2 if negative) - ONLY render if at least ₹1
   if (hasOldBal) {
-    ctx.fillStyle = "#eaf2ff";
+    const isOldNeg = calc.oldBal < 0;
+    ctx.fillStyle = isOldNeg ? "#fee2e2" : "#eaf2ff";
     ctx.fillRect(0, currentY, baseWidth, rowHeight);
 
     ctx.fillStyle = "#000000";
@@ -742,14 +893,16 @@ function generatePhotoSlipImage(callback) {
     ctx.textAlign = "center";
     ctx.fillText(cust.oldBalanceDate || "Old", x0 + col1W / 2, currentY + rowHeight / 2);
 
+    ctx.fillStyle = isOldNeg ? "#b91c1c" : "#000000";
     ctx.textAlign = "left";
     ctx.font = "bold 38px 'Plus Jakarta Sans', Arial, sans-serif";
     ctx.fillText("Old Balance", x1 + 30, currentY + rowHeight / 2);
 
-    ctx.fillStyle = "#006400";
+    ctx.fillStyle = isOldNeg ? "#dc2626" : "#006400";
     ctx.font = "bold 42px 'Plus Jakarta Sans', Arial, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(`₹${formatCurrency(calc.oldBal)}`, x2 + col3W / 2, currentY + rowHeight / 2);
+    const oldSign = isOldNeg ? "-₹" : "₹";
+    ctx.fillText(`${oldSign}${formatCurrency(calc.oldBal)}`, x2 + col3W / 2, currentY + rowHeight / 2);
 
     currentY += rowHeight;
   }
@@ -852,8 +1005,9 @@ function shareStatementWhatsApp() {
   let text = `*CAL LEDGER - STATEMENT*\n*Customer: ${cust.name.toUpperCase()}*\n`;
   text += `━━━━━━━━━━━━━━━━━━\n`;
   if (Math.abs(calc.oldBal) >= 1) {
+    const oldSign = calc.oldBal < 0 ? "-₹" : "₹";
     text += `🔹 *Date:* ${cust.oldBalanceDate || "Old"}\n`;
-    text += `🔹 *Old Balance:* ₹${formatCurrency(calc.oldBal)}\n`;
+    text += `🔹 *Old Balance:* ${oldSign}${formatCurrency(calc.oldBal)}\n`;
     text += `━━━━━━━━━━━━━━━━━━\n`;
   }
 
@@ -901,19 +1055,25 @@ function saveCustomerNote() {
   closeNotesModal();
 }
 
-function deleteCustomerNote() {
+async function deleteCustomerNote() {
   const cust = getActiveCustomer();
   if (!cust) return;
   if (!cust.notes) {
     closeNotesModal();
     return;
   }
-  if (confirm(`Delete the note for "${cust.name}"?`)) {
+  const ok = await showConfirm(`Delete the note for "${cust.name}"?`, {
+    title: "Delete Note",
+    okText: "Delete",
+    danger: true
+  });
+  if (ok) {
     cust.notes = "";
     saveState();
     renderCalculationScreen();
     renderDrawerCustomersList();
     closeNotesModal();
+    showToast("Note deleted.");
   }
 }
 
@@ -923,26 +1083,36 @@ window.saveCustomerNote = saveCustomerNote;
 window.deleteCustomerNote = deleteCustomerNote;
 
 // Clear All Data
-function resetAllData() {
-  const confirmMsg = "⚠️ Clear all customers and transactions from local storage and SQLite database?";
-  if (confirm(confirmMsg)) {
+async function resetAllData() {
+  const confirmMsg = "Clear all customers and transactions from this device?";
+  const ok = await showConfirm(confirmMsg, {
+    title: "Clear All Data",
+    okText: "Clear All",
+    danger: true
+  });
+  if (ok) {
     AppState = { activeCustomerId: null, customers: [] };
     ensureActiveCustomer();
     saveState();
     closeSideDrawer();
     renderCalculationScreen();
-    alert("All data cleared.");
+    showToast("All data cleared.");
   }
 }
 
 // Load Demo Data
-function loadReferenceDemo() {
-  if (confirm("Load sample demo data (P. Lakshmi Kumar & Dhana Account)?")) {
+async function loadReferenceDemo() {
+  const ok = await showConfirm("Load sample demo data (P. Lakshmi Kumar & Dhana Account)?", {
+    title: "Load Demo Data",
+    okText: "Load Demo"
+  });
+  if (ok) {
     AppState.customers = JSON.parse(JSON.stringify(REFERENCE_DEMO_DATA));
     AppState.activeCustomerId = AppState.customers[0].id;
     saveState();
     closeSideDrawer();
     renderCalculationScreen();
+    showToast("Demo data loaded.");
   }
 }
 
@@ -1105,11 +1275,11 @@ document.getElementById("addEntryForm").addEventListener("submit", e => {
   const desc = document.getElementById("entryDescField").value.trim();
 
   if (isNaN(amt) || amt <= 0) {
-    alert("Please enter a valid amount greater than 0");
+    showToast("Please enter a valid amount greater than 0", true);
     return;
   }
   if (!desc) {
-    alert("Please enter a description note");
+    showToast("Please enter a description note", true);
     return;
   }
 
@@ -1162,7 +1332,7 @@ document.getElementById("saveEditOldBalBtn").addEventListener("click", () => {
   const dt = document.getElementById("editOldBalDateInput").value.trim() || getTodayText();
 
   if (isNaN(amt)) {
-    alert("Please enter a valid amount");
+    showToast("Please enter a valid amount", true);
     return;
   }
 
@@ -1302,6 +1472,35 @@ function init() {
   document.querySelectorAll(".calc-k").forEach(b => {
     b.addEventListener("click", () => handleCalcKey(b.getAttribute("data-k")));
   });
+
+  // PWA Install App & Backup/Restore Actions
+  const installAppBtn = document.getElementById("drawerInstallAppBtn");
+  if (installAppBtn) {
+    installAppBtn.addEventListener("click", async () => {
+      if (!deferredInstallPrompt) return;
+      deferredInstallPrompt.prompt();
+      const { outcome } = await deferredInstallPrompt.userChoice;
+      deferredInstallPrompt = null;
+      if (outcome === "accepted") {
+        installAppBtn.classList.add("hidden");
+      }
+    });
+  }
+
+  const exportBackupBtn = document.getElementById("drawerExportBackupBtn");
+  if (exportBackupBtn) {
+    exportBackupBtn.addEventListener("click", exportBackup);
+  }
+
+  const importBackupBtn = document.getElementById("drawerImportBackupBtn");
+  const importBackupInput = document.getElementById("drawerImportBackupInput");
+  if (importBackupBtn && importBackupInput) {
+    importBackupBtn.addEventListener("click", () => importBackupInput.click());
+    importBackupInput.addEventListener("change", e => {
+      importBackupFile(e.target.files[0]);
+      e.target.value = "";
+    });
+  }
 
   // Render initial active customer calculation view
   renderCalculationScreen();
